@@ -56,6 +56,20 @@ test('converte moeda, distância e duração para unidades canônicas inteiras',
   assert.throws(() => secondsToDuration(null), RangeError);
 });
 
+test('conversão monetária preserva centavos comuns e documenta arredondamento de frações', () => {
+  for (const [reais, cents] of [[0.01, 1], [0.1, 10], [0.29, 29], [12.34, 1234], [999.99, 99999]]) {
+    assert.equal(reaisToCents(reais), cents);
+    assert.equal(reaisToCents(centsToReais(cents)), cents);
+  }
+  assert.equal(reaisToCents(1.004), 100);
+  assert.equal(reaisToCents(1.005), 101);
+  assert.equal(reaisToCents(1.006), 101);
+  assert.equal(centsToReais(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER / 100);
+  assert.throws(() => reaisToCents(Number.MAX_SAFE_INTEGER / 100 + 1), RangeError);
+  for (const invalid of [-0.01, NaN, Infinity, -Infinity, '   ', 'abc']) assert.throws(() => reaisToCents(invalid), RangeError);
+  assert.throws(() => centsToReais(Number.MAX_SAFE_INTEGER + 1), RangeError);
+});
+
 test('valida latitude/longitude na convenção nomeada latitude e longitude', () => {
   assert.equal(isValidCoordinate({ latitude: -90, longitude: 180 }), true);
   assert.equal(isValidCoordinate({ latitude: 90.01, longitude: 0 }), false);
@@ -98,6 +112,37 @@ test('adapta o formato legado sem remover os campos persistidos existentes', () 
   assert.equal(canonical.fuelPricePerLiterCents, 580);
   assert.equal(canonical.route.distanceMeters, 300500);
   assert.equal(canonical.expenses.tolls, 3500);
+});
+
+test('preserva IDs legados válidos, cria os ausentes e rejeita IDs inválidos ou duplicados', () => {
+  const legacy = { id: uuid(90), origin: { id: uuid(91) }, destination: { id: uuid(92) }, stops: [{ id: uuid(93) }], expenses: {} };
+  const restored = fromLegacyTrip(legacy, { now: clock, idFactory: sequence() });
+  assert.deepEqual([restored.id, restored.origin.id, restored.destination.id, restored.stops[0].id], [uuid(90), uuid(91), uuid(92), uuid(93)]);
+  const absent = fromLegacyTrip({ ...legacy, id: undefined, origin: {}, destination: {}, stops: [{}] }, { now: clock, idFactory: sequence() });
+  assert.deepEqual([absent.id, absent.origin.id, absent.stops[0].id, absent.destination.id], [uuid(10), uuid(11), uuid(12), uuid(13)]);
+  assert.throws(() => fromLegacyTrip({ ...legacy, id: 'not-a-uuid' }, { now: clock }), /Identificador inválido/);
+  assert.throws(() => fromLegacyTrip({ ...legacy, origin: { id: '' } }, { now: clock }), /Identificador inválido/);
+  assert.throws(() => fromLegacyTrip({ ...legacy, destination: { id: uuid(91) } }, { now: clock }), /identificadores diferentes/);
+  assert.throws(() => fromLegacyTrip({ ...legacy, stops: [{ id: uuid(91) }] }, { now: clock }), /Identificador repetido/);
+});
+
+test('normaliza o objeto completo da rota para estados manual, obsoleto, falho, válido e limpo', () => {
+  const base = {
+    id: uuid(70), origin: { id: uuid(71), location: { lat: -25, lon: -49 } },
+    destination: { id: uuid(72), location: { lat: -27, lon: -48 } }, stops: [], expenses: {},
+  };
+  const manual = fromLegacyTrip({ ...base, distanceKm: '10.2', distanceSource: 'manual', routeStatus: ROUTE_STATUS.MANUAL }, { now: clock });
+  assert.deepEqual(manual.route, { status: ROUTE_STATUS.MANUAL, source: 'manual', distanceMeters: 10200, durationSeconds: null, geometry: null });
+  const manualAfterFailure = fromLegacyTrip({ ...base, distanceKm: '10.2', distanceSource: 'manual', routeStatus: ROUTE_STATUS.FAILED }, { now: clock });
+  assert.deepEqual(manualAfterFailure.route, { status: ROUTE_STATUS.FAILED, source: 'manual', distanceMeters: 10200, durationSeconds: null, geometry: null });
+  const stale = fromLegacyTrip({ ...base, distanceKm: '10.2', distanceSource: 'route', routeStatus: ROUTE_STATUS.STALE, durationSeconds: 600, geometry: { type: 'LineString', coordinates: [[-49, -25], [-48, -27]] } }, { now: clock });
+  assert.deepEqual(stale.route, { status: ROUTE_STATUS.STALE, source: null, distanceMeters: null, durationSeconds: null, geometry: null });
+  const failedCalculated = fromLegacyTrip({ ...base, distanceKm: '', distanceSource: '', routeStatus: ROUTE_STATUS.FAILED }, { now: clock });
+  assert.deepEqual(failedCalculated.route, { status: ROUTE_STATUS.FAILED, source: null, distanceMeters: null, durationSeconds: null, geometry: null });
+  const valid = fromLegacyTrip({ ...base, distanceKm: '10.2', distanceSource: 'route', routeStatus: ROUTE_STATUS.VALID, durationSeconds: 600, geometry: { type: 'LineString', coordinates: [[-49, -25], [-48, -27]] } }, { now: clock });
+  assert.deepEqual(valid.route, { status: ROUTE_STATUS.VALID, source: 'osrm', distanceMeters: 10200, durationSeconds: 600, geometry: { type: 'LineString', coordinates: [[-49, -25], [-48, -27]] } });
+  const cleared = fromLegacyTrip({ ...base, distanceKm: '', distanceSource: '', routeStatus: ROUTE_STATUS.NOT_CALCULATED }, { now: clock });
+  assert.deepEqual(cleared.route, { status: ROUTE_STATUS.NOT_CALCULATED, source: null, distanceMeters: null, durationSeconds: null, geometry: null });
 });
 
 test('rejeita modelo com coordenada, posição ou estado de rota inválido', () => {

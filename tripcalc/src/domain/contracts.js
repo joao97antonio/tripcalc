@@ -7,7 +7,9 @@
  *
  * Implementações devem retornar o modelo canônico validado e propagar falhas
  * como rejeições. A camada de aplicação não deve conhecer LocalStorage, fetch,
- * HTTP ou componentes visuais.
+ * HTTP ou componentes visuais. Esta verificação confere apenas a estrutura
+ * síncrona do adaptador; adaptadores e testes de integração devem garantir que
+ * os métodos retornem Promises e dados válidos.
  */
 export const TRIP_REPOSITORY_METHODS = Object.freeze(['list', 'getById', 'save', 'delete']);
 

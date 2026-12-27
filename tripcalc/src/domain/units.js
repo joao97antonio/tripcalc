@@ -1,6 +1,8 @@
 export function reaisToCents(value) {
   const amount = numericValue(value);
   if (!Number.isFinite(amount) || amount < 0) throw new RangeError('Valor monetário inválido.');
+  // Arredonda para o centavo mais próximo; empates vão para cima (Math.round).
+  // Number.EPSILON compensa erros binários usuais, como 1.005 * 100.
   const cents = Math.round((amount + Number.EPSILON) * 100);
   if (!Number.isSafeInteger(cents)) throw new RangeError('Valor monetário fora do limite suportado.');
   return cents;

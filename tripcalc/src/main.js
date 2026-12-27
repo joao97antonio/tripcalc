@@ -101,7 +101,7 @@ function invalidateRouteForPointChange() {
     trip.distanceKm = '';
     trip.durationSeconds = null;
     trip.geometry = null;
-    trip.distanceSource = 'manual';
+    trip.distanceSource = '';
   } else if (trip.distanceKm !== '' && Number.isFinite(parsed(trip.distanceKm)) && parsed(trip.distanceKm) >= 0) {
     trip.routeStatus = ROUTE_STATUS.MANUAL;
   } else {
@@ -181,7 +181,7 @@ root.addEventListener('click', async (event) => {
         notify('Rota definida com sucesso.');
       } else notify('Os pontos mudaram durante o cálculo. Defina a rota novamente.', true);
     }
-    catch (error) { if (error.name !== 'AbortError' && JSON.stringify(points()) === JSON.stringify(routePoints)) { if (trip.distanceSource === 'route') { trip.distanceKm = ''; trip.durationSeconds = null; trip.distanceSource = 'manual'; } trip.geometry = null; trip.routeStatus = transitionRouteStatus(trip.routeStatus ?? ROUTE_STATUS.NOT_CALCULATED, ROUTE_EVENT.CALCULATION_FAILED); map.updateRoute(null); setValues(); recalculate(); updateRouteButton(); notify('Os pontos foram mantidos no mapa, mas o percurso não pôde ser calculado.', true); } }
+    catch (error) { if (error.name !== 'AbortError' && JSON.stringify(points()) === JSON.stringify(routePoints)) { if (trip.distanceSource === 'route') { trip.distanceKm = ''; trip.durationSeconds = null; trip.distanceSource = ''; } trip.geometry = null; trip.routeStatus = transitionRouteStatus(trip.routeStatus ?? ROUTE_STATUS.NOT_CALCULATED, ROUTE_EVENT.CALCULATION_FAILED); map.updateRoute(null); setValues(); recalculate(); updateRouteButton(); notify('Os pontos foram mantidos no mapa, mas o percurso não pôde ser calculado.', true); } }
     finally { if (routeRequest === controller) routeRequest = null; setBusy(false, button); button.innerHTML = oldText; }
     return;
   }

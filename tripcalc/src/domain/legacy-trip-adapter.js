@@ -10,6 +10,11 @@ export function fromLegacyTrip(legacy, { idFactory = createId, now = new Date().
   }
   if (!Array.isArray(legacy.stops)) throw new TypeError('A lista de paradas do registro legado é inválida.');
   if (!legacy.expenses || typeof legacy.expenses !== 'object' || Array.isArray(legacy.expenses)) throw new TypeError('Despesas do registro legado são inválidas.');
+  const stableId = (value, field) => {
+    if (value === undefined || value === null) return idFactory();
+    if (!isUuid(value)) throw new TypeError(`Identificador inválido em ${field}.`);
+    return value;
+  };
   const stops = legacy.stops;
   const location = (point) => point?.location ? {
     latitude: Number(point.location.lat), longitude: Number(point.location.lon),
@@ -42,7 +47,7 @@ export function fromLegacyTrip(legacy, { idFactory = createId, now = new Date().
     route = { status, source: null, distanceMeters: null, durationSeconds: null, geometry: null };
   }
   const stablePoint = (point, position) => ({
-    id: isUuid(point?.id) ? point.id : idFactory(),
+    id: stableId(point?.id, 'ponto'),
     ...(position === undefined ? {} : { position: Number.isInteger(point?.position) ? point.position : position }),
     address: typeof point?.address === 'string' ? point.address : '',
     location: location(point),
@@ -56,7 +61,7 @@ export function fromLegacyTrip(legacy, { idFactory = createId, now = new Date().
   const updatedAt = validDate(legacy.updatedAt) ? legacy.updatedAt : now;
   const trip = {
     schemaVersion: TRIP_SCHEMA_VERSION,
-    id: legacy.id || idFactory(),
+    id: stableId(legacy.id, 'viagem'),
     name: typeof legacy.name === 'string' ? legacy.name : '',
     origin: stablePoint(legacy.origin, undefined),
     stops: stops.map((stop, position) => stablePoint(stop, position)).sort((a, b) => a.position - b.position),
@@ -96,7 +101,7 @@ export function toLegacyTrip(trip) {
     durationSeconds: route.durationSeconds,
     geometry: route.geometry,
     expenses: Object.fromEntries(EXPENSE_CATEGORIES.map((category) => [category, String(centsToReais(trip.expenses[category]))])),
-    distanceSource: route.source === 'osrm' ? 'route' : 'manual',
+    distanceSource: route.source === 'osrm' ? 'route' : route.source === 'manual' ? 'manual' : '',
     routeStatus: route.status,
     currency: trip.currency,
     createdAt: trip.createdAt,
