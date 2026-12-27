@@ -7,6 +7,10 @@ import { createTripMap } from './components/map.js';
 import { geocodeAddress } from './services/geocoding.js';
 import { getRoadRoute } from './services/routing.js';
 import { LocalTripRepository } from './repositories/local-trip-repository.js';
+import { createListTrips } from './application/use-cases/list-trips.js';
+import { createGetTrip } from './application/use-cases/get-trip.js';
+import { createSaveTrip } from './application/use-cases/save-trip.js';
+import { createDeleteTrip } from './application/use-cases/delete-trip.js';
 import { EXPENSE_TYPES } from './calculations/expenses.js';
 import { calculateTrip } from './calculations/trip.js';
 import { createId, createTrip } from './domain/trip.js';
@@ -15,6 +19,10 @@ import { ROUTE_EVENT, ROUTE_STATUS, transitionRouteStatus } from './domain/route
 
 const root = document.querySelector('#app');
 const tripRepository = new LocalTripRepository();
+const listTrips = createListTrips({ tripRepository });
+const getTrip = createGetTrip({ tripRepository });
+const saveTrip = createSaveTrip({ tripRepository });
+const deleteTrip = createDeleteTrip({ tripRepository });
 const newTrip = () => {
   const draft = toLegacyTrip(createTrip());
   return { ...draft, kmPerLiter: '', pricePerLiter: '', distanceKm: '', expenses: { tolls: '', food: '', lodging: '', parking: '', other: '' } };
@@ -82,7 +90,7 @@ function refresh() { renderRoute(); setValues(); recalculate(); }
 async function refreshSavedTrips() {
   const request = ++savedTripsRequest;
   try {
-    const trips = await tripRepository.list();
+    const trips = await listTrips();
     if (request !== savedTripsRequest) return;
     savedTrips = trips;
     recalculate();
@@ -210,7 +218,7 @@ root.addEventListener('click', async (event) => {
     try {
       const canonical = fromLegacyTrip({ ...trip });
       persistenceBusy = true; button.classList.add('loading');
-      const persisted = await tripRepository.save(canonical);
+      const persisted = await saveTrip(canonical);
       savedTripsRequest += 1;
       savedTrips = [persisted, ...savedTrips.filter((saved) => saved.id !== persisted.id)];
       recalculate();
@@ -224,7 +232,7 @@ root.addEventListener('click', async (event) => {
     const revision = editorRevision;
     persistenceBusy = true;
     try {
-      const saved = await tripRepository.getById(button.dataset.id);
+      const saved = await getTrip(button.dataset.id);
       if (!saved) { notify('Esta viagem não está mais disponível.', true); return; }
       if (revision !== editorRevision) { notify('O formulário mudou durante o carregamento. Tente carregar novamente.', true); return; }
       trip = toLegacyTrip(saved);
@@ -239,7 +247,7 @@ root.addEventListener('click', async (event) => {
   if (action === 'delete') {
     persistenceBusy = true;
     try {
-      await tripRepository.delete(button.dataset.id);
+      await deleteTrip(button.dataset.id);
       if (trip.id === button.dataset.id) trip.id = null;
       savedTripsRequest += 1;
       savedTrips = savedTrips.filter((saved) => saved.id !== button.dataset.id);
