@@ -1,0 +1,39 @@
+TRIPCALC — RELATÓRIO DO PROJETO
+Data: 2026-12-27
+
+ARQUITETURA
+- Interface SPA em HTML5, CSS3 e JavaScript ES Modules servida e empacotada pelo Vite.
+- Leaflet isolado em src/components/map.js; tiles do OpenStreetMap.
+- Nominatim isolado em src/services/geocoding.js e OSRM em src/services/routing.js.
+- Persistência isolada em src/services/storage.js usando LocalStorage.
+- Cálculos puros isolados em src/calculations/ (combustível, despesas e viagem).
+
+FUNCIONALIDADES IMPLEMENTADAS
+- Origem, destino e paradas com pesquisa manual; paradas podem ser adicionadas, removidas e reordenadas.
+- Marcadores e rota OSRM no mapa, com enquadramento automático; distância manual permanece disponível.
+- Passageiros, consumo, preço por litro e despesas para pedágios, alimentação, hospedagem,
+  estacionamento e outros custos.
+- Estimativas de distância, duração, litros, combustível, extras, total e custo por passageiro.
+- Viagens podem ser salvas, carregadas e excluídas no navegador.
+- Layout escuro responsivo com breakpoints para desktop, tablet e celular, safe areas e
+  invalidação do tamanho do mapa com ResizeObserver e mudança de orientação.
+
+TESTES E BUILD
+- Testes nativos do Node: 5 casos aprovados cobrindo fórmula de combustível, soma de despesas,
+  total por pessoa, valores inválidos e divisão por zero (`npm test`).
+- Build de produção Vite concluído com sucesso (`npm run build`).
+- Inspeção visual com Chrome headless em 1920×1080, 1366×768, 1024×768, 768×1024,
+  390×844 e 360×800. Layout de duas colunas no desktop e coluna única nos menores; não foi
+  observada rolagem horizontal ou corte dos controles nas capturas. A inspeção não simula
+  todos os navegadores ou interações em dispositivos físicos.
+
+LIMITAÇÕES
+- Nominatim público sem autocomplete, sujeito a política, limites e indisponibilidade.
+- OSRM público compartilhado, sem SLA e sem dados de trânsito em tempo real.
+- Tiles OSM exigem rede e uso compatível com a política do serviço.
+- Preços e pedágios são inseridos pelo usuário; LocalStorage não sincroniza nem recupera dados
+  após limpeza do armazenamento do navegador.
+
+GIT
+- Commit inicial criado após as verificações descritas neste relatório.
+- Push: não realizado.
