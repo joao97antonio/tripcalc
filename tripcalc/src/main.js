@@ -9,15 +9,20 @@ import { getRoadRoute } from './services/routing.js';
 import { deleteTrip, listTrips, saveTrip } from './services/storage.js';
 import { EXPENSE_TYPES } from './calculations/expenses.js';
 import { calculateTrip } from './calculations/trip.js';
+import { createId, createTrip } from './domain/trip.js';
+import { fromLegacyTrip, toLegacyTrip } from './domain/legacy-trip-adapter.js';
+import { ROUTE_EVENT, ROUTE_STATUS, transitionRouteStatus } from './domain/route-state.js';
 
 const root = document.querySelector('#app');
-const newTrip = () => ({ id: null, name: '', origin: { address: '', location: null }, stops: [], destination: { address: '', location: null }, passengers: '1', kmPerLiter: '', pricePerLiter: '', distanceKm: '', durationSeconds: null, geometry: null, expenses: { tolls: '', food: '', lodging: '', parking: '', other: '' }, distanceSource: 'manual' });
+const newTrip = () => {
+  const draft = toLegacyTrip(createTrip());
+  return { ...draft, kmPerLiter: '', pricePerLiter: '', distanceKm: '', expenses: { tolls: '', food: '', lodging: '', parking: '', other: '' } };
+};
 let trip = newTrip();
 let map;
 let busy = false;
 const geocodeRequests = new WeakMap();
 let routeRequest = null;
-let confirmedPoints = null;
 
 root.innerHTML = `<header class="topbar"><a class="brand" href="#" aria-label="TripCalc início"><span class="brand-mark">tc</span><span>trip<span>calc</span></span></a><div class="topbar-right"><span class="offline-badge"><i></i> Salvo neste dispositivo</span><span class="avatar">T</span></div></header>
 <main class="page-shell"><section class="page-heading"><div><div class="eyebrow heading-eyebrow"><span class="heading-spark">✳</span> PLANEJAMENTO DE VIAGEM</div><h1>Sua próxima viagem,<br class="mobile-break"> <em>no controle.</em></h1><p>Trace o caminho, estime os custos e aproveite a estrada.</p></div><button class="button button-quiet new-trip" data-action="new">＋ <span>Nova viagem</span></button></section>
@@ -74,32 +79,65 @@ function updateRouteButton() {
   const button = document.querySelector('[data-action="route"]');
   button.disabled = busy || !validLocation(trip.origin.location) || !validLocation(trip.destination.location);
   if (busy) return;
-  if (!confirmedPoints) document.querySelector('#source-note').textContent = 'A rota ainda não foi definida.';
-  else if (JSON.stringify(points()) !== JSON.stringify(confirmedPoints)) document.querySelector('#source-note').textContent = 'Há alterações nos pontos. Defina a rota novamente.';
+  const notes = {
+    [ROUTE_STATUS.NOT_CALCULATED]: 'A rota ainda não foi definida.',
+    [ROUTE_STATUS.VALID]: 'Distância e tempo estimados pela rota rodoviária.',
+    [ROUTE_STATUS.STALE]: 'Há alterações nos pontos. Defina a rota novamente.',
+    [ROUTE_STATUS.FAILED]: 'Pontos definidos; não foi possível calcular o percurso rodoviário.',
+    [ROUTE_STATUS.MANUAL]: 'Distância informada manualmente.',
+  };
+  document.querySelector('#source-note').textContent = notes[trip.routeStatus] ?? notes[ROUTE_STATUS.NOT_CALCULATED];
 }
 function showConfirmedMap(routePoints, geometry) {
-  confirmedPoints = structuredClone(routePoints);
-  map.updatePoints(confirmedPoints);
+  map.updatePoints(routePoints);
   map.updateRoute(geometry);
   document.querySelector('#map-empty').classList.add('hidden');
   updateRouteButton();
 }
 function setBusy(value, button) { busy = value; if (button) button.classList.toggle('loading', value); updateRouteButton(); }
+function invalidateRouteForPointChange() {
+  if (trip.distanceSource === 'route') {
+    trip.routeStatus = transitionRouteStatus(trip.routeStatus ?? ROUTE_STATUS.NOT_CALCULATED, ROUTE_EVENT.POINTS_CHANGED);
+    trip.distanceKm = '';
+    trip.durationSeconds = null;
+    trip.geometry = null;
+    trip.distanceSource = 'manual';
+  } else if (trip.distanceKm !== '' && Number.isFinite(parsed(trip.distanceKm)) && parsed(trip.distanceKm) >= 0) {
+    trip.routeStatus = ROUTE_STATUS.MANUAL;
+  } else {
+    trip.routeStatus = transitionRouteStatus(trip.routeStatus ?? ROUTE_STATUS.NOT_CALCULATED, ROUTE_EVENT.POINTS_CHANGED);
+  }
+  map.updatePoints(points());
+  map.updateRoute(null);
+  setValues();
+  recalculate();
+  updateRouteButton();
+}
 
 root.addEventListener('input', (event) => {
   const input = event.target;
-  if (input.matches('[data-trip]')) { trip[input.dataset.trip] = input.value; if (input.dataset.trip === 'distanceKm') { trip.distanceSource = 'manual'; trip.durationSeconds = null; } recalculate(); }
+  if (input.matches('[data-trip]')) {
+    trip[input.dataset.trip] = input.value;
+    if (input.dataset.trip === 'distanceKm') {
+      const distance = parsed(input.value);
+      trip.distanceSource = 'manual'; trip.durationSeconds = null; trip.geometry = null;
+      trip.routeStatus = Number.isFinite(distance) && distance >= 0 ? ROUTE_STATUS.MANUAL : ROUTE_STATUS.NOT_CALCULATED;
+      map.updateRoute(null);
+      updateRouteButton();
+    }
+    recalculate();
+  }
   if (input.matches('[data-expense]')) { trip.expenses[input.dataset.expense] = input.value; recalculate(); }
-  if (input.matches('[data-field="address"]')) { const row = input.closest('[data-point]'); const point = pointFor(row); geocodeRequests.get(point)?.abort(); point.address = input.value; point.location = null; row.querySelector('.point-status').textContent = 'Pesquise para posicionar no mapa'; row.querySelector('.point-status').classList.remove('located'); updateRouteButton(); }
+  if (input.matches('[data-field="address"]')) { const row = input.closest('[data-point]'); const point = pointFor(row); geocodeRequests.get(point)?.abort(); point.address = input.value; point.location = null; row.querySelector('.point-status').textContent = 'Pesquise para posicionar no mapa'; row.querySelector('.point-status').classList.remove('located'); invalidateRouteForPointChange(); }
 });
 function pointFor(row) { return row.dataset.point === 'origin' ? trip.origin : row.dataset.point === 'destination' ? trip.destination : trip.stops[Number(row.dataset.index)]; }
 
 root.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-action]'); if (!button || busy) return;
   const action = button.dataset.action;
-  if (action === 'add-stop') { trip.stops.push({ address: '', location: null }); renderRoute(); return; }
-  if (action === 'remove-stop') { trip.stops.splice(Number(button.closest('[data-point]').dataset.index), 1); renderRoute(); return; }
-  if (action === 'move-up' || action === 'move-down') { const index = Number(button.closest('[data-point]').dataset.index); const target = action === 'move-up' ? index - 1 : index + 1; [trip.stops[index], trip.stops[target]] = [trip.stops[target], trip.stops[index]]; renderRoute(); return; }
+  if (action === 'add-stop') { trip.stops.push({ id: createId(), position: trip.stops.length, address: '', location: null }); invalidateRouteForPointChange(); renderRoute(); return; }
+  if (action === 'remove-stop') { trip.stops.splice(Number(button.closest('[data-point]').dataset.index), 1); trip.stops.forEach((stop, index) => { stop.position = index; }); invalidateRouteForPointChange(); renderRoute(); return; }
+  if (action === 'move-up' || action === 'move-down') { const index = Number(button.closest('[data-point]').dataset.index); const target = action === 'move-up' ? index - 1 : index + 1; [trip.stops[index], trip.stops[target]] = [trip.stops[target], trip.stops[index]]; trip.stops.forEach((stop, position) => { stop.position = position; }); invalidateRouteForPointChange(); renderRoute(); return; }
   if (action === 'geocode') {
     const row = button.closest('[data-point]'); const point = pointFor(row); const input = row.querySelector('[data-field="address"]');
     const address = input.value.trim(); const controller = new AbortController();
@@ -131,28 +169,34 @@ root.addEventListener('click', async (event) => {
     try {
       const route = await getRoadRoute(locations, { signal: controller.signal });
       if (routeRequest !== controller) return;
-      map.updateRoute(route.geometry);
       if (JSON.stringify(points()) === JSON.stringify(routePoints)) {
+        map.updateRoute(route.geometry);
         trip.distanceKm = String(Number(route.distanceKm.toFixed(1)));
         trip.durationSeconds = route.durationSeconds;
         trip.geometry = route.geometry;
         trip.distanceSource = 'route';
+        trip.routeStatus = transitionRouteStatus(trip.routeStatus ?? ROUTE_STATUS.NOT_CALCULATED, ROUTE_EVENT.CALCULATION_SUCCEEDED);
         setValues(); recalculate();
-        document.querySelector('#source-note').textContent = 'Distância e tempo estimados pela rota rodoviária.';
-      }
-      notify('Rota definida com sucesso.');
+        updateRouteButton();
+        notify('Rota definida com sucesso.');
+      } else notify('Os pontos mudaram durante o cálculo. Defina a rota novamente.', true);
     }
-    catch (error) { if (error.name !== 'AbortError') { trip.geometry = null; map.updateRoute(null); document.querySelector('#source-note').textContent = 'Pontos definidos; não foi possível calcular o percurso rodoviário.'; notify('Os pontos foram mantidos no mapa, mas o percurso não pôde ser calculado.', true); } }
+    catch (error) { if (error.name !== 'AbortError' && JSON.stringify(points()) === JSON.stringify(routePoints)) { if (trip.distanceSource === 'route') { trip.distanceKm = ''; trip.durationSeconds = null; trip.distanceSource = 'manual'; } trip.geometry = null; trip.routeStatus = transitionRouteStatus(trip.routeStatus ?? ROUTE_STATUS.NOT_CALCULATED, ROUTE_EVENT.CALCULATION_FAILED); map.updateRoute(null); setValues(); recalculate(); updateRouteButton(); notify('Os pontos foram mantidos no mapa, mas o percurso não pôde ser calculado.', true); } }
     finally { if (routeRequest === controller) routeRequest = null; setBusy(false, button); button.innerHTML = oldText; }
     return;
   }
   if (action === 'save') {
     if (!trip.origin.address.trim() || !trip.destination.address.trim()) { notify('Informe origem e destino antes de salvar.', true); return; }
     if (trip.distanceKm === '' || !Number.isFinite(parsed(trip.distanceKm)) || parsed(trip.distanceKm) < 0) { notify('Calcule a rota ou informe uma distância válida antes de salvar.', true); return; }
-    trip = saveTrip({ ...trip }); recalculate(); notify('Viagem salva neste dispositivo.'); return;
+    try {
+      const canonical = fromLegacyTrip({ ...trip });
+      trip = saveTrip(toLegacyTrip(canonical));
+      recalculate(); notify('Viagem salva neste dispositivo.');
+    } catch (error) { notify(error.message || 'Não foi possível salvar a viagem.', true); }
+    return;
   }
-  if (action === 'new') { trip = newTrip(); confirmedPoints = null; map.updatePoints([]); map.updateRoute(null); document.querySelector('#map-empty').classList.remove('hidden'); refresh(); document.querySelector('.editor-panel').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
-  if (action === 'load') { const saved = listTrips().find((item) => item.id === button.dataset.id); if (saved) { trip = structuredClone(saved); refresh(); if (points().every((point) => validLocation(point.location))) showConfirmedMap(points(), trip.geometry); else { confirmedPoints = null; map.updatePoints([]); map.updateRoute(null); document.querySelector('#map-empty').classList.remove('hidden'); } notify('Viagem carregada.'); } return; }
+  if (action === 'new') { trip = newTrip(); map.updatePoints([]); map.updateRoute(null); document.querySelector('#map-empty').classList.remove('hidden'); refresh(); document.querySelector('.editor-panel').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+  if (action === 'load') { const saved = listTrips().find((item) => item.id === button.dataset.id); if (saved) { try { trip = toLegacyTrip(fromLegacyTrip(saved)); } catch (error) { notify(`Não foi possível carregar esta viagem: ${error.message}`, true); return; } refresh(); if (points().every((point) => validLocation(point.location))) showConfirmedMap(points(), trip.routeStatus === ROUTE_STATUS.VALID ? trip.geometry : null); else { map.updatePoints([]); map.updateRoute(null); document.querySelector('#map-empty').classList.remove('hidden'); } notify('Viagem carregada.'); } return; }
   if (action === 'delete') { deleteTrip(button.dataset.id); if (trip.id === button.dataset.id) trip.id = null; recalculate(); notify('Viagem excluída.'); }
 });
 
