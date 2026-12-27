@@ -1,11 +1,13 @@
 # TripCalc — Auditoria arquitetural
 
+> **Registro histórico:** esta auditoria descreve a arquitetura observada antes da refatoração de fundação de domínio e aplicação, em 27/12/2026. Suas conclusões são uma fotografia daquele momento e não representam necessariamente a arquitetura atual.
+
 **Data da auditoria:** 27/12/2026
 **Escopo:** leitura do repositório atual, sem alteração de código, execução de migrações ou instalação de dependências.
 
 ## 1. Resumo executivo
 
-O TripCalc é hoje uma aplicação web de página única, pequena e sem framework de UI. O ponto de entrada `src/main.js` concentra a montagem da tela, estado de edição, eventos, validações de fluxo, chamadas aos serviços e coordenação do mapa. Há separação útil entre funções de cálculo, módulos de serviços e alguns renderizadores, mas a separação é parcial: o estado e os casos de uso continuam presos ao DOM e ao navegador.
+Na data desta auditoria, o TripCalc era uma aplicação web de página única, pequena e sem framework de UI. O ponto de entrada `src/main.js` concentrava a montagem da tela, estado de edição, eventos, validações de fluxo, chamadas aos serviços e coordenação do mapa. Havia separação útil entre funções de cálculo, módulos de serviços e alguns renderizadores, mas a separação era parcial: o estado e os casos de uso continuavam presos ao DOM e ao navegador.
 
 O armazenamento está encapsulado em `src/services/storage.js`, o que oferece um ponto inicial para introduzir repositórios, porém sua API é síncrona e específica ao `localStorage`. O modelo persistido é um objeto de viagem sem versão de esquema, com campos numéricos em grande parte como texto, pontos sem IDs próprios e `updatedAt` adicionado ao salvar. A lista inteira é lida e regravada para cada alteração; erros de escrita não são tratados.
 
@@ -13,7 +15,7 @@ Os cálculos de combustível, despesas e total são funções puras e têm cinco
 
 **Conclusão:** a base é adequada para uma evolução incremental, mas ainda não está pronta para uma API compartilhada com Flutter. Primeiro convém estabilizar um modelo de domínio tipado e versionado, tratar falhas de persistência, mover casos de uso/estado para fora do DOM e definir contratos assíncronos de repositório. Depois disso, uma implementação local e outra REST podem compartilhar os mesmos casos de uso. Sincronização multi-dispositivo exige controle explícito de revisão, exclusões e conflitos; `updatedAt` isolado não é suficiente.
 
-## 2. Arquitetura atual identificada
+## 2. Arquitetura identificada na data da auditoria
 
 ### Estrutura observada
 

@@ -119,8 +119,11 @@ function validateRoute(route) {
   } else if (route.status === ROUTE_STATUS.MANUAL) {
     if (route.source !== 'manual' || !hasDistance || hasDuration || route.geometry !== null) return ['Uma distância manual exige metros, origem manual e não pode incluir geometria ou duração.'];
   } else if (route.status === ROUTE_STATUS.FAILED) {
-    if (route.geometry !== null || hasDuration || (route.source !== null && route.source !== 'manual')) return ['Estado de falha contém dados incompatíveis.'];
-    if (route.source === 'manual' && !hasDistance) return ['Uma distância manual preservada deve incluir metros.'];
+    // FAILED preserva uma distância apenas quando ela continua explicitamente manual.
+    if (route.geometry !== null || hasDuration
+      || (route.source === null && hasDistance)
+      || (route.source === 'manual' && !hasDistance)
+      || (route.source !== null && route.source !== 'manual')) return ['Estado de falha contém dados incompatíveis.'];
   } else if (route.status === ROUTE_STATUS.STALE || route.status === ROUTE_STATUS.NOT_CALCULATED) {
     if (route.source !== null || hasDistance || hasDuration || route.geometry !== null) return ['Uma rota não calculada ou desatualizada não pode expor resultado anterior.'];
   }

@@ -76,6 +76,79 @@ test('valida latitude/longitude na convenção nomeada latitude e longitude', ()
   assert.equal(isValidCoordinate({ latitude: 0, longitude: -180.01 }), false);
 });
 
+test('adaptador legado preserva coordenadas válidas e trata coordenadas ausentes ou fora dos limites como localização ausente', () => {
+  const base = { origin: {}, destination: {}, stops: [], expenses: {} };
+  const restore = (location) => fromLegacyTrip({ ...base, origin: { location }, destination: { location: { lat: 0, lon: 0 } } }, { now: clock, idFactory: sequence() });
+  assert.deepEqual(restore({ lat: '-25.4', lon: '0' }).origin.location, { latitude: -25.4, longitude: 0 });
+  for (const location of [{ lat: null, lon: 10 }, { lat: 10, lon: null }, { lat: '', lon: 10 }, { lat: 10, lon: '' }, { lat: 'x', lon: 10 }, { lat: 91, lon: 10 }, { lat: 10, lon: 181 }]) {
+    assert.equal(restore(location).origin.location, null);
+  }
+  for (const invalidCoordinate of [true, false, [], [12], {}, { value: 12 }]) {
+    for (const location of [{ lat: invalidCoordinate, lon: 10 }, { lat: 10, lon: invalidCoordinate }]) {
+      assert.doesNotThrow(() => restore(location));
+      assert.equal(restore(location).origin.location, null);
+    }
+  }
+  assert.deepEqual(restore({ lat: 0, lon: 0 }).origin.location, { latitude: 0, longitude: 0 });
+});
+
+test('adaptador legado usa validação consistente para duração numérica e textual', () => {
+  const base = {
+    origin: { location: { lat: 0, lon: 0 } }, destination: { location: { lat: 1, lon: 1 } }, stops: [], expenses: {},
+    distanceKm: '1', distanceSource: 'route', routeStatus: ROUTE_STATUS.VALID,
+    geometry: { type: 'LineString', coordinates: [[0, 0], [1, 1]] },
+  };
+  for (const durationSeconds of [0, '0', 12, '12']) {
+    assert.equal(fromLegacyTrip({ ...base, durationSeconds }, { now: clock, idFactory: sequence() }).route.durationSeconds, Number(durationSeconds));
+  }
+  for (const durationSeconds of ['', null, 'invalid', NaN]) {
+    const trip = fromLegacyTrip({ ...base, durationSeconds }, { now: clock, idFactory: sequence() });
+    assert.notEqual(trip.route.status, ROUTE_STATUS.VALID);
+    assert.equal(trip.route.durationSeconds, null);
+  }
+});
+
+test('adaptador legado rejeita tipos e valores não numéricos sem lançar exceções', () => {
+  const base = {
+    origin: { location: { lat: 0, lon: 0 } }, destination: { location: { lat: 1, lon: 1 } }, stops: [], expenses: {},
+    distanceKm: '1', distanceSource: 'route', routeStatus: ROUTE_STATUS.VALID,
+    geometry: { type: 'LineString', coordinates: [[0, 0], [1, 1]] },
+  };
+  for (const durationSeconds of [true, false, [], [12], {}, NaN, Infinity, -Infinity, '', '   ', Symbol('seconds')]) {
+    assert.doesNotThrow(() => fromLegacyTrip({ ...base, durationSeconds }, { now: clock, idFactory: sequence() }));
+    const trip = fromLegacyTrip({ ...base, durationSeconds }, { now: clock, idFactory: sequence() });
+    assert.notEqual(trip.route.status, ROUTE_STATUS.VALID);
+    assert.equal(trip.route.durationSeconds, null);
+  }
+  for (const durationSeconds of [0, '0', '12.5', ' 12 ']) {
+    const trip = fromLegacyTrip({ ...base, durationSeconds }, { now: clock, idFactory: sequence() });
+    assert.equal(trip.route.status, ROUTE_STATUS.VALID);
+    assert.equal(trip.route.durationSeconds, Math.round(Number(durationSeconds)));
+  }
+});
+
+test('FAILED permite apenas ausência total ou distância manual coerente', () => {
+  const trip = createTrip({ id: uuid(1), now: clock, idFactory: sequence() });
+  trip.route.status = ROUTE_STATUS.FAILED;
+  assert.deepEqual(validateTrip(trip), []);
+  trip.route.source = 'manual';
+  trip.route.distanceMeters = 0;
+  assert.deepEqual(validateTrip(trip), []);
+  trip.route.source = null;
+  assert.ok(validateTrip(trip).length);
+  trip.route.source = 'osrm';
+  assert.ok(validateTrip(trip).length);
+  trip.route.source = 'manual';
+  trip.route.distanceMeters = null;
+  assert.ok(validateTrip(trip).length);
+  trip.route.distanceMeters = 10;
+  trip.route.durationSeconds = 1;
+  assert.ok(validateTrip(trip).length);
+  trip.route.durationSeconds = null;
+  trip.route.geometry = { type: 'LineString', coordinates: [[0, 0], [1, 1]] };
+  assert.ok(validateTrip(trip).length);
+});
+
 test('transita estados da rota e invalida resultado anterior ao mudar pontos', () => {
   assert.equal(transitionRouteStatus(ROUTE_STATUS.NOT_CALCULATED, ROUTE_EVENT.POINTS_CHANGED), ROUTE_STATUS.NOT_CALCULATED);
   assert.equal(transitionRouteStatus(ROUTE_STATUS.VALID, ROUTE_EVENT.POINTS_CHANGED), ROUTE_STATUS.STALE);

@@ -16,10 +16,16 @@ export function fromLegacyTrip(legacy, { idFactory = createId, now = new Date().
     return value;
   };
   const stops = legacy.stops;
-  const location = (point) => point?.location ? {
-    latitude: Number(point.location.lat), longitude: Number(point.location.lon),
-    ...(typeof point.location.label === 'string' ? { label: point.location.label } : {}),
-  } : null;
+  const location = (point) => {
+    if (!point?.location) return null;
+    const latitude = legacyNumber(point.location.lat);
+    const longitude = legacyNumber(point.location.lon);
+    if (latitude === null || longitude === null || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null;
+    return {
+      latitude, longitude,
+      ...(typeof point.location.label === 'string' ? { label: point.location.label } : {}),
+    };
+  };
   const moneyOrNull = (value) => value === '' || value === null || value === undefined ? null : reaisToCents(value);
   const distanceMeters = legacy.distanceKm === '' || legacy.distanceKm === null || legacy.distanceKm === undefined
     ? null : kilometersToMeters(legacy.distanceKm);
@@ -28,16 +34,17 @@ export function fromLegacyTrip(legacy, { idFactory = createId, now = new Date().
   let status = Object.values(ROUTE_STATUS).includes(legacyStatus) ? legacyStatus : null;
   if (!status) {
     if (legacy.distanceSource === 'route') {
-      status = legacy.geometry && legacy.durationSeconds !== null && legacy.durationSeconds !== undefined && Number.isFinite(Number(legacy.durationSeconds)) && distanceMeters !== null
+      status = legacy.geometry && legacyNumber(legacy.durationSeconds) !== null && distanceMeters !== null
         ? ROUTE_STATUS.VALID : ROUTE_STATUS.STALE;
     } else status = distanceMeters === null ? ROUTE_STATUS.NOT_CALCULATED : ROUTE_STATUS.MANUAL;
   }
+  if (status === ROUTE_STATUS.VALID && legacyNumber(legacy.durationSeconds) === null) status = ROUTE_STATUS.STALE;
   if (status === ROUTE_STATUS.STALE && legacy.distanceSource === 'manual' && distanceMeters !== null) status = ROUTE_STATUS.MANUAL;
   let route;
   if (status === ROUTE_STATUS.VALID) {
     route = {
       status, source: 'osrm', distanceMeters,
-      durationSeconds: secondsToDuration(legacy.durationSeconds), geometry: legacy.geometry,
+      durationSeconds: secondsToDuration(legacyNumber(legacy.durationSeconds)), geometry: legacy.geometry,
     };
   } else if (status === ROUTE_STATUS.MANUAL) {
     route = { status, source: 'manual', distanceMeters, durationSeconds: null, geometry: null };
@@ -115,4 +122,11 @@ function validDate(value) {
   const date = new Date(value);
   const normalized = value.replace(/(?:\.(\d{1,3}))?Z$/, (_, milliseconds = '') => `.${milliseconds.padEnd(3, '0')}Z`);
   return Number.isFinite(date.getTime()) && date.toISOString() === normalized;
+}
+
+function legacyNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
 }
