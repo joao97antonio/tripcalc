@@ -12,5 +12,10 @@ export async function geocodeAddress(query, { signal } = {}) {
   const results = await response.json();
   if (!results.length) throw new Error('Nenhum endereço encontrado. Tente incluir cidade e estado.');
   const result = results[0];
-  return { lat: Number(result.lat), lon: Number(result.lon), label: result.display_name };
+  const lat = Number(result.lat);
+  const lon = Number(result.lon);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
+    throw new Error('O serviço de endereços retornou coordenadas inválidas.');
+  }
+  return { lat, lon, label: result.display_name };
 }
