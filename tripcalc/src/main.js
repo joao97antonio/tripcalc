@@ -6,7 +6,7 @@ import { renderTripList } from './components/trip-list.js';
 import { createTripMap } from './components/map.js';
 import { geocodeAddress } from './services/geocoding.js';
 import { getRoadRoute } from './services/routing.js';
-import { deleteTrip, listTrips, saveTrip } from './services/storage.js';
+import { LocalTripRepository } from './repositories/local-trip-repository.js';
 import { EXPENSE_TYPES } from './calculations/expenses.js';
 import { calculateTrip } from './calculations/trip.js';
 import { createId, createTrip } from './domain/trip.js';
@@ -14,6 +14,7 @@ import { fromLegacyTrip, toLegacyTrip } from './domain/legacy-trip-adapter.js';
 import { ROUTE_EVENT, ROUTE_STATUS, transitionRouteStatus } from './domain/route-state.js';
 
 const root = document.querySelector('#app');
+const tripRepository = new LocalTripRepository();
 const newTrip = () => {
   const draft = toLegacyTrip(createTrip());
   return { ...draft, kmPerLiter: '', pricePerLiter: '', distanceKm: '', expenses: { tolls: '', food: '', lodging: '', parking: '', other: '' } };
@@ -23,6 +24,10 @@ let map;
 let busy = false;
 const geocodeRequests = new WeakMap();
 let routeRequest = null;
+let savedTrips = [];
+let savedTripsRequest = 0;
+let editorRevision = 0;
+let persistenceBusy = false;
 
 root.innerHTML = `<header class="topbar"><a class="brand" href="#" aria-label="TripCalc início"><span class="brand-mark">tc</span><span>trip<span>calc</span></span></a><div class="topbar-right"><span class="offline-badge"><i></i> Salvo neste dispositivo</span><span class="avatar">T</span></div></header>
 <main class="page-shell"><section class="page-heading"><div><div class="eyebrow heading-eyebrow"><span class="heading-spark">✳</span> PLANEJAMENTO DE VIAGEM</div><h1>Sua próxima viagem,<br class="mobile-break"> <em>no controle.</em></h1><p>Trace o caminho, estime os custos e aproveite a estrada.</p></div><button class="button button-quiet new-trip" data-action="new">＋ <span>Nova viagem</span></button></section>
@@ -70,10 +75,21 @@ function recalculate() {
   document.querySelector('#cost-summary').innerHTML = renderCostSummary(result, trip);
   document.querySelector('#distance-value').innerHTML = validDistance ? `${inputDistance.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} <small>km</small>` : '— <small>km</small>';
   document.querySelector('#duration-value').textContent = durationText(trip.durationSeconds);
-  document.querySelector('#saved-list').innerHTML = renderTripList(trip.id);
-  document.querySelector('#saved-count').textContent = listTrips().length;
+  document.querySelector('#saved-list').innerHTML = renderTripList(savedTrips, trip.id);
+  document.querySelector('#saved-count').textContent = savedTrips.length;
 }
 function refresh() { renderRoute(); setValues(); recalculate(); }
+async function refreshSavedTrips() {
+  const request = ++savedTripsRequest;
+  try {
+    const trips = await tripRepository.list();
+    if (request !== savedTripsRequest) return;
+    savedTrips = trips;
+    recalculate();
+  } catch (error) {
+    if (request === savedTripsRequest) notify(`Não foi possível carregar as viagens salvas: ${error.message}`, true);
+  }
+}
 function validLocation(location) { return Number.isFinite(location?.lat) && location.lat >= -90 && location.lat <= 90 && Number.isFinite(location?.lon) && location.lon >= -180 && location.lon <= 180; }
 function updateRouteButton() {
   const button = document.querySelector('[data-action="route"]');
@@ -115,6 +131,7 @@ function invalidateRouteForPointChange() {
 }
 
 root.addEventListener('input', (event) => {
+  editorRevision += 1;
   const input = event.target;
   if (input.matches('[data-trip]')) {
     trip[input.dataset.trip] = input.value;
@@ -135,6 +152,8 @@ function pointFor(row) { return row.dataset.point === 'origin' ? trip.origin : r
 root.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-action]'); if (!button || busy) return;
   const action = button.dataset.action;
+  if (persistenceBusy && ['save', 'load', 'delete'].includes(action)) return;
+  if (['add-stop', 'remove-stop', 'move-up', 'move-down', 'new'].includes(action)) editorRevision += 1;
   if (action === 'add-stop') { trip.stops.push({ id: createId(), position: trip.stops.length, address: '', location: null }); invalidateRouteForPointChange(); renderRoute(); return; }
   if (action === 'remove-stop') { trip.stops.splice(Number(button.closest('[data-point]').dataset.index), 1); trip.stops.forEach((stop, index) => { stop.position = index; }); invalidateRouteForPointChange(); renderRoute(); return; }
   if (action === 'move-up' || action === 'move-down') { const index = Number(button.closest('[data-point]').dataset.index); const target = action === 'move-up' ? index - 1 : index + 1; [trip.stops[index], trip.stops[target]] = [trip.stops[target], trip.stops[index]]; trip.stops.forEach((stop, position) => { stop.position = position; }); invalidateRouteForPointChange(); renderRoute(); return; }
@@ -190,16 +209,48 @@ root.addEventListener('click', async (event) => {
     if (trip.distanceKm === '' || !Number.isFinite(parsed(trip.distanceKm)) || parsed(trip.distanceKm) < 0) { notify('Calcule a rota ou informe uma distância válida antes de salvar.', true); return; }
     try {
       const canonical = fromLegacyTrip({ ...trip });
-      trip = saveTrip(toLegacyTrip(canonical));
-      recalculate(); notify('Viagem salva neste dispositivo.');
+      persistenceBusy = true; button.classList.add('loading');
+      const persisted = await tripRepository.save(canonical);
+      savedTripsRequest += 1;
+      savedTrips = [persisted, ...savedTrips.filter((saved) => saved.id !== persisted.id)];
+      recalculate();
+      notify('Viagem salva neste dispositivo.');
     } catch (error) { notify(error.message || 'Não foi possível salvar a viagem.', true); }
+    finally { persistenceBusy = false; button.classList.remove('loading'); }
     return;
   }
   if (action === 'new') { trip = newTrip(); map.updatePoints([]); map.updateRoute(null); document.querySelector('#map-empty').classList.remove('hidden'); refresh(); document.querySelector('.editor-panel').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
-  if (action === 'load') { const saved = listTrips().find((item) => item.id === button.dataset.id); if (saved) { try { trip = toLegacyTrip(fromLegacyTrip(saved)); } catch (error) { notify(`Não foi possível carregar esta viagem: ${error.message}`, true); return; } refresh(); if (points().every((point) => validLocation(point.location))) showConfirmedMap(points(), trip.routeStatus === ROUTE_STATUS.VALID ? trip.geometry : null); else { map.updatePoints([]); map.updateRoute(null); document.querySelector('#map-empty').classList.remove('hidden'); } notify('Viagem carregada.'); } return; }
-  if (action === 'delete') { deleteTrip(button.dataset.id); if (trip.id === button.dataset.id) trip.id = null; recalculate(); notify('Viagem excluída.'); }
+  if (action === 'load') {
+    const revision = editorRevision;
+    persistenceBusy = true;
+    try {
+      const saved = await tripRepository.getById(button.dataset.id);
+      if (!saved) { notify('Esta viagem não está mais disponível.', true); return; }
+      if (revision !== editorRevision) { notify('O formulário mudou durante o carregamento. Tente carregar novamente.', true); return; }
+      trip = toLegacyTrip(saved);
+      refresh();
+      if (points().every((point) => validLocation(point.location))) showConfirmedMap(points(), trip.routeStatus === ROUTE_STATUS.VALID ? trip.geometry : null);
+      else { map.updatePoints([]); map.updateRoute(null); document.querySelector('#map-empty').classList.remove('hidden'); }
+      notify('Viagem carregada.');
+    } catch (error) { notify(`Não foi possível carregar esta viagem: ${error.message}`, true); }
+    finally { persistenceBusy = false; }
+    return;
+  }
+  if (action === 'delete') {
+    persistenceBusy = true;
+    try {
+      await tripRepository.delete(button.dataset.id);
+      if (trip.id === button.dataset.id) trip.id = null;
+      savedTripsRequest += 1;
+      savedTrips = savedTrips.filter((saved) => saved.id !== button.dataset.id);
+      recalculate();
+      notify('Viagem excluída.');
+    } catch (error) { notify(`Não foi possível excluir esta viagem: ${error.message}`, true); }
+    finally { persistenceBusy = false; }
+  }
 });
 
 refresh();
+refreshSavedTrips();
 
 function iconRoute() { return '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="15" r="2"/><circle cx="16" cy="5" r="2"/><path d="M6 15h2.5a3 3 0 0 0 3-3V8a3 3 0 0 1 3-3"/></svg>'; }
